@@ -1,5 +1,7 @@
 # Malliavin Greeks for Jump Models
 
+[![tests](https://github.com/hannielkouame/malliavin-greeks/actions/workflows/tests.yml/badge.svg)](https://github.com/hannielkouame/malliavin-greeks/actions/workflows/tests.yml)
+
 Monte Carlo Greeks for digital options under a **Merton jump-diffusion**, comparing
 finite differences ("bump") with **Malliavin integration-by-parts weights**.
 C++17 engine, Python interface (pybind11), closed-form benchmarks and automated tests.
