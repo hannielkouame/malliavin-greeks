@@ -1,0 +1,20 @@
+{
+  "source": "synthetic data",
+  "spot": 6000.0,
+  "rate": 0.04,
+  "n_options": 56,
+  "rmse_vol_pts": 0.17231336617019682,
+  "flat_bs_rmse_vol_pts": 5.432395138503708,
+  "params": {
+    "sigma": 0.11894731429893231,
+    "lam": 0.8103062579380969,
+    "muJ": -0.11911722134440245,
+    "delta": 0.10084019398883946
+  },
+  "true_params": {
+    "sigma": 0.12,
+    "lam": 0.8,
+    "muJ": -0.12,
+    "delta": 0.1
+  }
+}

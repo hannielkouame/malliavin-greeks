@@ -1,0 +1,11 @@
+build/
+__pycache__/
+*.pyd
+*.so
+*.aux
+*.log
+*.out
+*.zip
+.pytest_cache/
+data/spx_chain_*.csv
+day7_log.txt

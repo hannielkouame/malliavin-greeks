@@ -1,0 +1,341 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\newtheorem{proposition}{Proposition}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+
+\title{Malliavin Monte Carlo Greeks for Digital Options\\ under a Merton Jump-Diffusion\\[0.4em]
+\large Model Validation Report (v1.0)}
+\author{Hanniel Kouam\'e}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+This report validates a Monte Carlo engine (C++ with a Python interface) that computes the Delta,
+Gamma and Vega of a digital call by two methods: central finite differences (``bump'') and
+Malliavin integration-by-parts weights. It covers the Black--Scholes model and the Merton
+jump-diffusion model. Main findings:
+\begin{itemize}
+  \item The Malliavin weights derived under Black--Scholes remain exactly valid under Merton,
+        because the jumps are independent of the Brownian motion (Proposition~1).
+  \item All estimators agree with closed-form benchmarks within four standard errors;
+        eight automated tests pass.
+  \item Against a standard spot bump ($h = 0.1$), Malliavin reduces the variance of the
+        digital Delta by $83\times$ under Merton and needs $78\times$ fewer paths for 1\% accuracy.
+        The bumped Gamma has the wrong sign at one million paths; the Malliavin Gamma is unbiased.
+  \item A perfectly tuned bump comes within $2\times$ of Malliavin, but the optimal bump size
+        changes with maturity: the one-year optimum applied to a one-month option gives an error
+        $23\times$ larger than Malliavin. Malliavin needs no tuning.
+  \item For a smooth European call, bumping Delta is better ($7\times$ lower variance).
+        Malliavin weights should be used for discontinuous payoffs and second-order Greeks.
+  \item Calibrated to 743 S\&P 500 options (16 December 2026), Merton fits the smile within
+        1.44 implied-volatility points, against 5.24 for a flat Black--Scholes volatility, but its
+        skew flattens too fast at 3--6 months.
+  \item A neural network trained on Monte Carlo prices and Malliavin Deltas prices unseen inputs
+        within 0.33 cents on a \$1 digital, with $3\times$ lower Delta error than price-only training,
+        about $6{,}000\times$ faster than Monte Carlo.
+\end{itemize}
+
+\section{Purpose and scope}
+\textbf{Purpose.} Assess whether Malliavin weights provide accurate, stable Greeks for
+discontinuous payoffs when the underlying can jump, and when a desk should prefer them to bumping.
+
+\textbf{In scope.} Digital (cash-or-nothing) call paying 1 if $S_T > K$, and a European call for
+comparison; Greeks Delta, Gamma and Vega (sensitivity to the diffusion volatility $\sigma$);
+Black--Scholes and Merton models; terminal payoffs only.
+
+\textbf{Out of scope (future work).} Path-dependent payoffs (barriers, Asians), pure-jump models
+(Variance Gamma, CGMY), jump-parameter sensitivities, multithreading.
+
+\textbf{Base parameters.} $S_0 = 100$, $K = 100$, $r = 3\%$, $\sigma = 20\%$, $T = 1$;
+Merton: $\lambda = 1$, $\mu_J = -10\%$, $\delta = 15\%$.
+
+\section{Models and methodology}
+\subsection{Models}
+Under the risk-neutral measure, with $W$ a Brownian motion and $J_T = \sum_{i=1}^{N_T} Y_i$
+an independent compound Poisson sum ($N_T \sim \text{Poisson}(\lambda T)$,
+$Y_i \sim \mathcal{N}(\mu_J, \delta^2)$):
+\begin{equation}
+S_T = S_0 \exp\!\Big( (r - \tfrac12\sigma^2 - \lambda\kappa)T + \sigma W_T + J_T \Big),
+\qquad \kappa = e^{\mu_J + \delta^2/2} - 1 .
+\end{equation}
+Black--Scholes is the case $\lambda = 0$. The term $-\lambda\kappa$ makes $e^{-rT}S_T$ a
+martingale; this is tested numerically (Section~3).
+
+\subsection{Estimators}
+\textbf{Bump.} Central differences with common random numbers (the same $W_T$ and $J_T$ for
+all bumped prices):
+\[
+\hat\Delta = e^{-rT}\frac{f(S_T^{S_0+h}) - f(S_T^{S_0-h})}{2h}, \quad
+\hat\Gamma = e^{-rT}\frac{f(S_T^{S_0+h}) - 2f(S_T^{S_0}) + f(S_T^{S_0-h})}{h^2},
+\]
+and similarly for Vega with a volatility bump $h_\sigma = 0.01$.
+
+\textbf{Malliavin.} Each Greek is the discounted payoff times a weight, with no derivative of $f$:
+\begin{equation}
+\pi_\Delta = \frac{W_T}{S_0\sigma T}, \qquad
+\pi_{\mathcal V} = \frac{W_T^2}{\sigma T} - W_T - \frac{1}{\sigma}, \qquad
+\pi_\Gamma = \frac{\pi_{\mathcal V}}{S_0^2\sigma T}.
+\end{equation}
+
+\subsection{Validity of the weights under Merton}
+\begin{proposition}
+Let $f$ be bounded and measurable and $S_T$ as in (1). Then
+\[
+\frac{\partial}{\partial S_0}\, e^{-rT}\mathbb{E}[f(S_T)] \;=\; e^{-rT}\,
+\mathbb{E}\!\left[ f(S_T)\,\frac{W_T}{S_0 \sigma T} \right].
+\]
+\end{proposition}
+\begin{proof}
+Condition on the jump sum $J_T$, which is independent of $W_T$. Given $J_T$,
+$X = \ln S_T$ is normal with mean $m(S_0) = \ln S_0 + (r - \tfrac12\sigma^2 - \lambda\kappa)T + J_T$
+and variance $v = \sigma^2 T$, so
+\[
+\mathbb{E}[f(S_T)\mid J_T] = \int_{\mathbb{R}} f(e^{x})\, p(x; S_0)\,dx,
+\qquad p(x;S_0) = \tfrac{1}{\sqrt{2\pi v}}\, e^{-(x - m(S_0))^2/(2v)} .
+\]
+Only the density depends on $S_0$, and $\partial m/\partial S_0 = 1/S_0$, hence
+\[
+\frac{\partial p}{\partial S_0}(x;S_0) = p(x;S_0)\,\frac{x - m(S_0)}{v}\cdot\frac{1}{S_0}.
+\]
+Since $f$ is bounded and $|x - m|\,p$ is integrable uniformly for $S_0$ in a compact set,
+dominated convergence allows differentiation under the integral. Under the conditional law,
+$X - m(S_0) = \sigma W_T$, so
+\[
+\frac{\partial}{\partial S_0}\mathbb{E}[f(S_T)\mid J_T]
+= \mathbb{E}\!\left[f(S_T)\,\frac{\sigma W_T}{\sigma^2 T\, S_0}\,\Big|\, J_T\right]
+= \mathbb{E}\!\left[f(S_T)\,\frac{W_T}{S_0\sigma T}\,\Big|\, J_T\right].
+\]
+Taking expectations over $J_T$ (again justified by boundedness of $f$ and
+$\mathbb{E}|W_T| < \infty$) and multiplying by $e^{-rT}$ gives the result.
+\end{proof}
+
+\textbf{Malliavin view.} The jump sum has zero Malliavin derivative with respect to $W$, so
+$D_t S_T = \sigma S_T\,\mathbf{1}_{t\le T}$ exactly as under Black--Scholes. With
+$\partial S_T/\partial S_0 = S_T/S_0 = \frac{1}{S_0\sigma T}\int_0^T D_t S_T\,dt$, the
+integration-by-parts formula gives the Skorokhod integral
+$\delta\!\left(\frac{1}{S_0\sigma T}\right) = \frac{W_T}{S_0\sigma T}$, the same weight.
+The same conditioning argument gives $\pi_\Gamma$ and $\pi_{\mathcal V}$, since $S_T$ depends on
+$\sigma$ only through $-\tfrac12\sigma^2 T + \sigma W_T$. The key point is that under Merton
+$S_T$ has no simple closed-form density, yet the weights stay explicit.
+
+\section{Benchmarking}
+\textbf{Closed forms.} Conditioning on $n$ jumps, $\ln S_T \sim \mathcal N(m_n, v_n)$ with
+$m_n = \ln S_0 + (r - \tfrac12\sigma^2 - \lambda\kappa)T + n\mu_J$ and $v_n = \sigma^2T + n\delta^2$.
+With $d_n = (m_n - \ln K)/\sqrt{v_n}$ and $p_n = \Pr(N_T = n)$:
+\[
+\text{Price} = e^{-rT}\sum_{n\ge 0} p_n\,\Phi(d_n), \qquad
+\Delta = e^{-rT}\sum_{n\ge0} p_n \frac{\varphi(d_n)}{S_0\sqrt{v_n}}, \qquad
+\Gamma = -e^{-rT}\sum_{n\ge0} p_n \frac{\varphi(d_n)(d_n + \sqrt{v_n})}{S_0^2 v_n}.
+\]
+The series is truncated when the remaining Poisson mass falls below $10^{-14}$ (17 terms here).
+
+\textbf{Automated tests (all pass).}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Test & Criterion \\
+\midrule
+Closed-form Greeks vs deterministic differences of the price formula (BS, Merton) & $< 10^{-5}$ \\
+Merton with $\lambda = 0$ equals Black--Scholes & $< 10^{-12}$ \\
+Martingale: mean of $e^{-rT}S_T$ equals $S_0$ (2M paths) & within 4 s.e. \\
+C++ vs Python on identical random draws (BS, Merton) & $< 10^{-12}$ \\
+Malliavin Delta, Gamma, Vega and price vs closed form (BS, Merton, 1M paths) & within 4 s.e. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Effect of jumps.} Jumps lower the digital Delta from 0.0193 (Black--Scholes) to 0.0151
+(Merton), about 22\% lower: hedging a jump-exposed digital with a Black--Scholes Delta would
+over-hedge.
+
+\section{Results}
+\subsection*{E1. Variance reduction (1,000,000 paths, $h = 0.1$, $h_\sigma = 0.01$)}
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+Greek & Black--Scholes & Merton & Comment \\
+\midrule
+Delta & $116\times$ & $83\times$ & strong gain \\
+Gamma & $7.3\times10^{6}$ & $5.9\times10^{6}$ & bumped Gamma has the wrong sign \\
+Vega & $1\times$ & $2\times$ & little gain with a 1-vol-point bump \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=0.72\textwidth]{../figures/e1_variance_ratio.png}
+\caption{Bump variance divided by Malliavin variance, per path (log scale).}
+\end{figure}
+
+\subsection*{E2. Error versus number of paths (Merton Delta, 100 runs per point)}
+Both estimators converge at the Monte Carlo rate $N^{-1/2}$. Reaching 1\% relative error needs
+about 3.2 million paths with the bump and about 41,000 with Malliavin ($78\times$ fewer).
+\begin{figure}[H]\centering
+\includegraphics[width=0.72\textwidth]{../figures/e2_rmse_vs_paths.png}
+\caption{RMSE of the digital Delta against the number of paths.}
+\end{figure}
+
+\subsection*{E3. Choice of bump size}
+Small $h$ gives noise and large $h$ gives bias. With the best $h$ chosen after the fact, the bump
+comes within $1.6\times$ (one year, $h = 5$) and $1.9\times$ (one month, $h = 1$) of the
+Malliavin RMSE. The optimum is not stable: applying $h = 5$ to the one-month option gives an RMSE
+of $6.8\times10^{-3}$ versus $3.0\times10^{-4}$ for Malliavin ($23\times$ larger).
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{../figures/e3_bump_size.png}
+\caption{Bump error decomposition against $h$; dashed line is the Malliavin RMSE.}
+\end{figure}
+
+\subsection*{E4. Smooth versus discontinuous payoff (Merton, 1M paths)}
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Payoff & Delta: bump/Malliavin variance & Gamma: bump/Malliavin variance \\
+\midrule
+Digital call & $84\times$ & $5.9\times10^{6}$ \\
+European call & $0.15\times$ (bump better) & $4.6\times$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{E5. Performance}
+One million Merton paths take 0.16\,s in C++ (single thread, seven estimators, five terminal
+prices per path). Vectorised NumPy computes the price and Malliavin Delta alone in 0.09\,s.
+For terminal payoffs, C++ offers no speed advantage at this stage.
+
+\section{Calibration to S\&P 500 options}
+\textbf{Data.} SPX option chain from Yahoo Finance on 16 December 2026 (spot 6{,}917.75),
+expiries closest to 30, 60, 90 and 180 days. Rate: 13-week T-bill (4.19\%, continuous).
+Out-of-the-money quotes only, with a positive bid, a bid--ask spread below 25\% of mid,
+positive open interest and strikes between 80\% and 115\% of spot: 743 options. A dividend yield
+per expiry is implied from put--call parity at the three strikes nearest the money.
+
+\textbf{Method.} The Merton call price is the Poisson mixture of Black--Scholes prices
+($\lambda' = \lambda(1+\kappa)$, $\sigma_n^2 = \sigma^2 + n\delta^2/T$,
+$r_n = r - \lambda\kappa + n\ln(1+\kappa)/T$); puts follow from parity. Parameters minimise the
+vega-weighted price errors (approximately implied-volatility errors), with a vega floor so
+far-out-of-the-money quotes cannot dominate, from six starting points.
+
+\textbf{Parameter-recovery test.} On synthetic prices generated from known parameters with
+0.2 vol points of noise, the calibration recovers $\sigma = 0.119$ (true 0.120), $\lambda = 0.81$
+(0.80), $\mu_J = -11.9\%$ ($-12.0\%$) and $\delta = 10.1\%$ (10.0\%), with a fit error of 0.17 vol
+points. The Merton call formula agrees with the C++ Monte Carlo price within one standard error.
+
+\textbf{Results on SPX.}
+\begin{center}
+\begin{tabular}{lrl}
+\toprule
+Parameter & Value & Interpretation \\
+\midrule
+$\sigma$ & 13.4\% & diffusion volatility \\
+$\lambda$ & 1.25 per year & expected number of jumps \\
+$\mu_J$ & $-14.0\%$ & average log-jump \\
+$\delta$ & 10.0\% & jump-size volatility \\
+\midrule
+Fit error & 1.44 vol pts & flat Black--Scholes per expiry: 5.24 vol pts \\
+\bottomrule
+\end{tabular}
+\end{center}
+These are risk-neutral parameters: a crash of about 14\% more than once a year is far above the
+historical frequency, reflecting the premium investors pay for crash protection.
+\begin{figure}[H]\centering
+\includegraphics[width=\textwidth]{../figures/e6_calibration_spx.png}
+\caption{Market and Merton implied volatilities by expiry, SPX, 16 December 2026.}
+\end{figure}
+\textbf{Finding.} The fit is close at 30 days, but at 93 and 183 days the market skew stays steep
+while the Merton skew flattens: Merton under-prices out-of-the-money puts and over-prices
+out-of-the-money calls at longer maturities. In Merton the skew comes only from jumps, whose
+effect decays with maturity; a stochastic-volatility component (Bates model) would address this.
+
+\textbf{Digital Greeks under the calibrated model} (3-month, at the money, $S_0$ rescaled to 100,
+1M paths): Delta closed form 0.03940, Malliavin 0.03947, bump 0.03908; Gamma closed form
+$-0.00354$, Malliavin $-0.00353$, bump $-0.00930$.
+
+\section{Neural pricer}
+\textbf{Design.} A multilayer perceptron (3 hidden layers of 64 units, softplus activations) maps
+$x = (\ln(S_0/K), T, \sigma, \lambda, \mu_J, \delta)$ to the digital price, with $r = 3\%$.
+Its Delta is not a separate output: it is the derivative of the network with respect to
+$\ln S_0$, obtained by automatic differentiation.
+
+\textbf{Training data.} 10{,}000 random inputs within $\ln(S_0/K)\in[-0.3,0.3]$,
+$T\in[0.1,1]$, $\sigma\in[0.10,0.35]$, $\lambda\in[0,2]$, $\mu_J\in[-0.25,0.05]$,
+$\delta\in[0.05,0.25]$, each labelled by a 10{,}000-path Monte Carlo price and Malliavin Delta
+from the C++ engine (9 seconds in total).
+
+\textbf{Differential training.} The loss adds the error of the network's Delta against the
+Malliavin Delta label to the price error. For digitals this requires Malliavin labels: the
+pathwise derivative of a digital payoff is zero on every path, so the usual pathwise
+differential labels carry no information, and bumped labels are very noisy.
+
+\textbf{Out-of-sample accuracy} (2{,}000 unseen inputs, against the closed form; Delta reported as
+$S_0\Delta$):
+\begin{center}
+\begin{tabular}{llrrrr}
+\toprule
+Training points & Labels & Price RMSE & Price max & Delta RMSE & Delta max \\
+\midrule
+1{,}000 & price only & 0.0137 & 0.159 & 0.211 & 3.13 \\
+1{,}000 & price + Malliavin Delta & 0.0095 & 0.048 & 0.112 & 1.95 \\
+10{,}000 & price only & 0.0060 & 0.058 & 0.121 & 1.86 \\
+10{,}000 & price + Malliavin Delta & 0.0033 & 0.030 & 0.042 & 0.86 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The best network's price error (0.0033) is below the Monte Carlo label noise (0.0041): the network
+averages the noise across neighbouring points.
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\textwidth]{../figures/e7_accuracy.png}
+\caption{Network against closed form on unseen inputs.}
+\end{figure}
+\textbf{Failure regions.} Errors concentrate at short maturities (0.10--0.25 years) near the
+strike, where the digital Delta is sharpest: the worst bucket has a Delta RMSE of 0.126, three
+times the overall level. The network must not be used outside its training ranges.
+\begin{figure}[H]\centering
+\includegraphics[width=0.62\textwidth]{../figures/e7_failure_regions.png}
+\caption{Delta RMSE by maturity and moneyness.}
+\end{figure}
+\textbf{Speed} (2{,}000 prices and Deltas): network 2\,ms; closed form 2.6\,s (Python loop);
+Monte Carlo with 100{,}000 paths each 17\,s. Because the Merton digital has a closed form, the
+network is a proof of concept; its value is for products without one (barriers, baskets).
+
+\section{Limitations}
+\begin{itemize}
+  \item Terminal payoffs only. Barrier and Asian options need different weights (for discrete
+        monitoring, the weight depends on the first monitoring date) and typically higher variance.
+  \item The weights rely on a Brownian component. Pure-jump models need Malliavin calculus on
+        Poisson space or other methods.
+  \item Vega is the sensitivity to the diffusion volatility only; sensitivities to
+        $\lambda, \mu_J, \delta$ are not covered.
+  \item The Malliavin Vega shows little gain against a moderate volatility bump.
+  \item Single-threaded engine; no speed claim versus NumPy.
+  \item Calibration: Merton cannot hold a steep skew at 3--6 months; one trading day of data;
+        dividend yields implied from Yahoo mid prices (0.1--0.7\%) look low against the index's
+        actual yield, which points to noisy quotes near the money.
+  \item Neural pricer: valid only inside its training ranges; weakest for short-dated digitals
+        near the strike; fixed interest rate.
+\end{itemize}
+
+\section{Conclusion: when to use which method}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Situation & Recommended method \\
+\midrule
+Discontinuous payoff (digital), Delta & Malliavin \\
+Any Gamma of a discontinuous payoff & Malliavin \\
+Smooth payoff (call), Delta & Bump with common random numbers \\
+Vega with a moderate volatility bump & Either \\
+Many trades with different maturities & Malliavin (no bump-size tuning) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
